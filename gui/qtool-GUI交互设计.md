@@ -76,7 +76,7 @@
    - 输入文字搜索
    - 点击右侧索引快速定位分类
    - 直接滚动浏览
-4. 点击任意操作 → 行高亮 → 弹 Terminal 自动执行
+4. 点击任意操作 → 行高亮 → 根据 action 类型执行（`command` 静默/终端、`execSourceFunAndArgs` 弹 Terminal）
 5. 选中状态 0.8s 后自动复位，同一项可重复点击
 
 ### 3.5 视觉设计
@@ -100,14 +100,16 @@
 
 ## 4. 技术方案
 
-### 4.1 架构（不变）
+### 4.1 架构
 
-```
-点击操作 → 临时 .command 文件 → NSWorkspace.open() → Terminal 执行
-→ wrapper qtool_run_action.sh → source qtool_menu.sh（剥离 showMenu/exit）→ eval action
-```
+三种执行路径：
+- `command` 无 execMode + 无 source 环境变量：`zsh -l -c` 静默执行
+- `command` 有 execMode 或含 `$QBASE_CUSTOM_MENU`：`osascript` 操控 Terminal.app 执行
+- `execSourceFunAndArgs`：写 `.command` 文件 → `NSWorkspace.open()` → Terminal → `qtool_run_action.sh`
 
-**零修改原则**：不改 `.sh` 文件、不改 `qtool_menu_public.json`。JSON 支持 `command` 和 `execSourceFunAndArgs` 两种 action 类型。
+command 静默执行时会将 custom 类型 source 的 `jsonPath` 注入 `QBASE_CUSTOM_MENU` 环境变量。包含 `$QBASE_CUSTOM_MENU` 引用的命令因 `zsh -l -c` 非交互式 login shell 不会 source `~/.zshrc`，故强制走 Terminal。
+
+JSON 支持 `command` 和 `execSourceFunAndArgs` 两种 action 类型，`command` 下可设 `execMode`（`inNewTabExec` 自动执行 / `inNewTabEdit` 编辑执行）。
 
 ### 4.2 main.swift 改动
 

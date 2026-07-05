@@ -1,12 +1,13 @@
 #!/bin/bash
 # 构建 Qtool 桌面端 — 支持多菜单源
 # 编译 SwiftUI 源码 → gui/Qtool binary → 组装 gui/Qtool.app
-# 用法: 多菜单源，自定义显示名
+# 底层用法: 多菜单源，自定义显示名
 #   sh gui/build.sh \
 #       -jsonFile /path/to/qbase_custom_menu.json -categoryType custom -name "qbase" \
 #       -jsonFile /path/to/qtool_menu_public.json -categoryType catalog -name "qtool" \
 #       [-output /path/to]
-# 用法示例： sh qtool_gui.sh
+# 封装后的用法示例： sh qtool_gui.sh 或者 sh qtool.sh gui （内部调用 sh qtool_gui.sh -> sh gui/build.sh xxx)
+# 封装后的用法示例：直接在AI中使用 AI-qskills/script-qtool/SKILL.md
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="${TMPDIR:-/tmp}/qtool_gui_build_$$"

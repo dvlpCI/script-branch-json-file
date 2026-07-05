@@ -6,6 +6,7 @@ struct MenuItemData: Decodable, Identifiable {
     let des: String
     let action: String
     let actionType: ActionType
+    let execMode: String?
     var id: String { name }
 
     enum ActionType { case command, execSourceFunAndArgs }
@@ -15,12 +16,14 @@ struct MenuItemData: Decodable, Identifiable {
         case des
         case command
         case execSourceFunAndArgs
+        case execMode
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         des = try c.decode(String.self, forKey: .des)
+        execMode = try c.decodeIfPresent(String.self, forKey: .execMode)
         if let val = try? c.decode(String.self, forKey: .execSourceFunAndArgs) {
             action = val
             actionType = .execSourceFunAndArgs
@@ -251,7 +254,16 @@ struct ContentView: View {
             executedAction = nil
         }
         if item.actionType == .command {
-            runCommand(item.action)
+            // commandHasSourceEnvRef: 命令中引用了 $QBASE_CUSTOM_MENU 等 source 环境变量，
+            // 但 zsh -l -c（非交互式 login shell）不会 source ~/.zshrc，变量不可用。
+            // 临时方案：走 Terminal.app（交互式登录 shell）让变量正常解析。
+            if shouldUseTerminal(item) {
+                runInTerminal(item)
+            } else if commandHasSourceEnvRef(item.action) {
+                runInTerminal(item)
+            } else {
+                runCommand(item.action)
+            }
         } else {
             runQtoolAction(item.action)
         }
@@ -392,6 +404,54 @@ struct ContentView: View {
         try? scriptContent.write(to: tempURL, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tempURL.path)
         NSWorkspace.shared.open(tempURL)
+    }
+
+    func shouldUseTerminal(_ item: MenuItemData) -> Bool {
+        item.execMode == "inNewTabExec" || item.execMode == "inNewTabEdit"
+    }
+
+    // 检查命令中是否引用了 source 环境变量（如 $QBASE_CUSTOM_MENU）。
+    // zsh -l -c 不会 source ~/.zshrc，这些变量在静默执行时不可用，
+    // 需要走 Terminal.app 才能正常解析。后续若改用交互式 shell 或注入 env 可移除此方法。
+    func commandHasSourceEnvRef(_ command: String) -> Bool {
+        command.contains("$QBASE_CUSTOM_MENU")
+    }
+
+    func runInTerminal(_ item: MenuItemData) {
+        let escaped = item.action
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script: String
+        let mode = item.execMode ?? "inNewTabExec"
+        if mode == "inNewTabEdit" {
+            script = """
+            tell application "Terminal"
+                activate
+                set cmd to "\(escaped)"
+                set fullCmd to "print -z " & quoted form of cmd
+                if (count of windows) is 0 then
+                    do script fullCmd
+                else
+                    do script fullCmd in window 1
+                end if
+            end tell
+            """
+        } else {
+            script = """
+            tell application "Terminal"
+                activate
+                if (count of windows) is 0 then
+                    do script "\(escaped)"
+                else
+                    do script "\(escaped)" in window 1
+                end if
+            end tell
+            """
+        }
+        let task = Process()
+        task.launchPath = "/usr/bin/osascript"
+        task.arguments = ["-e", script]
+        try? task.run()
     }
 
     func runCommand(_ command: String) {
