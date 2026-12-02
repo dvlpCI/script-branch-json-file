@@ -105,6 +105,8 @@ brew install qtool
 
 每个菜单源解码时支持任意顶层 key（如 `catalog`、`custom`），通过源定义中的 `type` 指定。
 
+4. **运行时菜单源设置**：右上角 ⚙️ 打开「菜单源设置」，可修改显示名、新增菜单源、删除用户新增的源；变更写回 Info.plist 的 `QBMenuSources`。
+
 ```swift
 // JSON 路径解析（QBMenuSources 存绝对路径，直接读取）：
 // - file 以 / 开头 → 直接使用（Info.plist 中的绝对路径）
@@ -163,8 +165,10 @@ Info.plist 中的 `QBMenuSources` 数组声明每个菜单源的路径、类型�
 </array>
 ```
 
-多源时窗口顶部显示分段选择器切换菜单源。支持 `catalog`/`custom`/任意自定义顶层 key。
+多源时窗口顶部显示分段选择器切换菜单源（居中，设置齿轮在最右）。支持 `catalog`/`custom`/任意自定义顶层 key。
 也支持 CLI 参数直接指定 JSON 路径和类型：`./Qtool <path1> <type1> [<path2> <type2> ...]`
+
+用户通过设置面板新增的源会在 `QBMenuSources` 中额外带 `origin=user`；内置源无该字段，在设置中只读、不可删除。
 
 注意：**JSON 文件不嵌入 .app**，运行时从 Info.plist 记录的绝对路径直接读取，修改 JSON 后退出重开 Qtool 即可生效。业务脚本仍在 Homebrew Cellar 中。
 
@@ -204,6 +208,8 @@ brew install qbase/qbase/qtool
 - 点击任意菜单项 → 自动弹出 Terminal 执行对应 action
 - 执行完后 Terminal 显示结果，按 `Cmd+W` 关闭窗口
 - 再次点击同一项可重新执行
+- 右上角 ⚙️ 打开「菜单源设置」：修改菜单名、点击路径打开 JSON、新增菜单（选文件 → 自动读顶层 key → 命名）、删除用户新增的菜单源
+- 设置变更写回 `.app/Contents/Info.plist`，重启 app 保留；重新运行 `build.sh` 会按构建参数重置
 
 ### 4.5. 文件说明
 
@@ -330,6 +336,7 @@ brew install qbase/qbase/qtool
 | 0.1.1 | 2026-05-18 | 修复同一项重复点击、文档更新、代码提交 |
 | 0.2.0 | 2026-06-25 | 多源架构：QBMenuSources + 分段选择器 + command/execSourceFunAndArgs 双 action 类型 + temp 目录构建 |
 | 0.2.1 | 2026-06-25 | JSON 不嵌入 .app，改存绝对路径，修改 JSON 后退出重开即生效 |
+| 0.3.0 | 2026-12-02 | 菜单源设置：菜单名修改、新增（自动读取顶层 key）、删除用户新增源（`origin=user`）、路径点击打开、变更持久化到 Info.plist |
 
 ## 9. 相关仓库
 

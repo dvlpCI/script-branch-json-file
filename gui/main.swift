@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - JSON Models
 struct MenuItemData: Decodable, Identifiable {
@@ -49,6 +50,7 @@ struct MenuSource: Identifiable {
     let jsonPath: String
     let categoryType: String
     var categories: [CategoryData]
+    let isUserAdded: Bool
 }
 
 struct MenuJSON: Decodable {
@@ -108,6 +110,7 @@ struct ContentView: View {
     @State private var searchText: String = ""
     @State private var selectedCategory: String? = nil
     @State private var executedAction: String? = nil
+    @State private var showSettings = false
 
     var currentSource: MenuSource? {
         menuSources.first { $0.id == selectedSourceId }
@@ -136,8 +139,18 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if menuSources.count > 1 {
+            ZStack {
                 HStack {
+                    Spacer()
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看当前菜单源")
+                }
+                if menuSources.count > 1 {
                     Picker("菜单源", selection: $selectedSourceId) {
                         ForEach(menuSources) { s in
                             Text(s.displayName).tag(s.id)
@@ -145,11 +158,12 @@ struct ContentView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .fixedSize()
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor))
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(nsColor: .controlBackgroundColor))
             HStack {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
@@ -244,6 +258,9 @@ struct ContentView: View {
             }
         }
         .onAppear(perform: loadConfig)
+        .sheet(isPresented: $showSettings) {
+            MenuSourcesSettingsView(sources: menuSources, onRename: renameSource, onAdd: addSource, onDelete: deleteSource)
+        }
     }
 
     func execute(_ item: MenuItemData) {
@@ -286,7 +303,7 @@ struct ContentView: View {
 
         // Collect source configs: CLI args or Info.plist
         struct SourceDef {
-            let file: String; let type: String; let name: String
+            let file: String; let type: String; let name: String; let isUserAdded: Bool
         }
         var sourceConfigs: [SourceDef] = []
 
@@ -294,14 +311,13 @@ struct ContentView: View {
             // CLI: ./Qtool <path1> <type1> [<path2> <type2> ...]
             for i in stride(from: 1, to: args.count, by: 2) {
                 let f = args[i]; let t = args[i+1]
-                sourceConfigs.append(SourceDef(file: f, type: t, name: (f as NSString).lastPathComponent))
+                sourceConfigs.append(SourceDef(file: f, type: t, name: defaultMenuName(fromFile: f), isUserAdded: false))
             }
-        } else if let dict = Bundle.main.infoDictionary,
-                  let sources = dict["QBMenuSources"] as? [[String: String]] {
+        } else if let sources = readBundleMenuSources() {
             for s in sources {
                 if let file = s["file"], let type = s["type"] {
-                    let name = s["name"] ?? (file as NSString).lastPathComponent
-                    sourceConfigs.append(SourceDef(file: file, type: type, name: name))
+                    let name = s["name"] ?? defaultMenuName(fromFile: file)
+                    sourceConfigs.append(SourceDef(file: file, type: type, name: name, isUserAdded: (s["origin"] ?? "") == "user"))
                 }
             }
         }
@@ -313,12 +329,12 @@ struct ContentView: View {
             for dir in searchDirs {
                 let p = (dir as NSString).appendingPathComponent("qtool_menu_public.json")
                 if FileManager.default.fileExists(atPath: p) {
-                    sourceConfigs.append(SourceDef(file: "qtool_menu_public.json", type: "catalog", name: "qtool_menu_public.json"))
+                    sourceConfigs.append(SourceDef(file: "qtool_menu_public.json", type: "catalog", name: "qtool_menu_public", isUserAdded: false))
                     break
                 }
             }
             if sourceConfigs.isEmpty {
-                sourceConfigs.append(SourceDef(file: "qtool_menu_public.json", type: "catalog", name: "qtool_menu_public.json"))
+                sourceConfigs.append(SourceDef(file: "qtool_menu_public.json", type: "catalog", name: "qtool_menu_public", isUserAdded: false))
             }
         }
 
@@ -349,7 +365,8 @@ struct ContentView: View {
                     displayName: def.name,
                     jsonPath: filePath,
                     categoryType: def.type,
-                    categories: json.categories
+                    categories: json.categories,
+                    isUserAdded: def.isUserAdded
                 ))
             }
         }
@@ -362,6 +379,97 @@ struct ContentView: View {
         menuSources = loaded
         selectedSourceId = loaded[0].id
         basePath = resourcesDir
+    }
+
+    func defaultMenuName(fromFile file: String) -> String {
+        ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+
+    func readBundleMenuSources() -> [[String: String]]? {
+        let infoPath = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist").path
+        if let root = NSDictionary(contentsOfFile: infoPath) as? [String: Any],
+           let arr = root["QBMenuSources"] as? [[String: String]] {
+            return arr
+        }
+        if let dict = Bundle.main.infoDictionary,
+           let arr = dict["QBMenuSources"] as? [[String: String]] {
+            return arr
+        }
+        return nil
+    }
+
+    func renameSource(_ src: MenuSource, to rawName: String) {
+        let newName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newName.isEmpty, newName != src.displayName else { return }
+        persistNameToInfoPlist(jsonPath: src.jsonPath, categoryType: src.categoryType, newName: newName)
+        menuSources = menuSources.map { s in
+            guard s.id == src.id else { return s }
+            return MenuSource(id: s.id, displayName: newName, jsonPath: s.jsonPath,
+                              categoryType: s.categoryType, categories: s.categories,
+                              isUserAdded: s.isUserAdded)
+        }
+    }
+
+    @discardableResult
+    func persistNameToInfoPlist(jsonPath: String, categoryType: String, newName: String) -> Bool {
+        let infoURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard FileManager.default.fileExists(atPath: infoURL.path),
+              var root = NSDictionary(contentsOf: infoURL) as? [String: Any],
+              var sources = root["QBMenuSources"] as? [[String: String]] else {
+            return false
+        }
+        var changed = false
+        for i in sources.indices where sources[i]["file"] == jsonPath && sources[i]["type"] == categoryType {
+            sources[i]["name"] = newName
+            changed = true
+            break
+        }
+        guard changed else { return false }
+        root["QBMenuSources"] = sources
+        return (root as NSDictionary).write(to: infoURL, atomically: true)
+    }
+
+    func addSource(file: String, type: String, name: String) -> Bool {
+        let finalName = name.isEmpty ? defaultMenuName(fromFile: file) : name
+        guard persistAddToInfoPlist(file: file, type: type, name: finalName) else { return false }
+        loadConfig()
+        selectedSourceId = "\(file):\(type)"
+        return true
+    }
+
+    func persistAddToInfoPlist(file: String, type: String, name: String) -> Bool {
+        let infoURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard FileManager.default.fileExists(atPath: infoURL.path),
+              var root = NSDictionary(contentsOf: infoURL) as? [String: Any] else {
+            return false
+        }
+        var sources = (root["QBMenuSources"] as? [[String: String]]) ?? []
+        if sources.contains(where: { $0["file"] == file && $0["type"] == type }) {
+            return false
+        }
+        sources.append(["file": file, "type": type, "name": name, "origin": "user"])
+        root["QBMenuSources"] = sources
+        return (root as NSDictionary).write(to: infoURL, atomically: true)
+    }
+
+    func deleteSource(_ src: MenuSource) {
+        guard src.isUserAdded else { return }
+        guard persistRemoveFromInfoPlist(file: src.jsonPath, type: src.categoryType) else { return }
+        loadConfig()
+    }
+
+    func persistRemoveFromInfoPlist(file: String, type: String) -> Bool {
+        let infoURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard FileManager.default.fileExists(atPath: infoURL.path),
+              var root = NSDictionary(contentsOf: infoURL) as? [String: Any],
+              var sources = root["QBMenuSources"] as? [[String: String]] else {
+            return false
+        }
+        let before = sources.count
+        sources.removeAll { $0["file"] == file && $0["type"] == type && $0["origin"] == "user" }
+        guard sources.count != before else { return false }
+        root["QBMenuSources"] = sources
+        return (root as NSDictionary).write(to: infoURL, atomically: true)
     }
 
     func brewQtoolLibPath() -> String? {
@@ -584,5 +692,282 @@ func iconForAction(_ name: String) -> String {
         return "⚙️"
     default:
         return "⚡"
+    }
+}
+
+// MARK: - Menu Sources Settings
+private func resignTextFieldFocus() {
+    NSApp.keyWindow?.makeFirstResponder(nil)
+}
+
+struct MenuSourcesSettingsView: View {
+    let sources: [MenuSource]
+    let onRename: (MenuSource, String) -> Void
+    let onAdd: (String, String, String) -> Bool
+    let onDelete: (MenuSource) -> Void
+    @State private var showAdd = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("菜单源设置")
+                    .font(.headline)
+                Spacer()
+                Button("添加菜单") { showAdd = true }
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+            Divider()
+
+            if sources.isEmpty {
+                Spacer()
+                Text("当前没有已加载的菜单源")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                GeometryReader { geo in
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(sources) { src in
+                                SourceCardView(
+                                    src: src,
+                                    onRename: { newName in onRename(src, newName) },
+                                    onDelete: src.isUserAdded ? { onDelete(src) } : nil
+                                )
+                            }
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
+                        .background(
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture { resignTextFieldFocus() }
+                        )
+                    }
+                }
+            }
+        }
+        .frame(minWidth: 560, minHeight: 340)
+        .background(
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { resignTextFieldFocus() }
+        )
+        .sheet(isPresented: $showAdd) {
+            AddSourceSheet(onAdd: onAdd)
+        }
+    }
+}
+
+struct SourceCardView: View {
+    let src: MenuSource
+    let onRename: (String) -> Void
+    let onDelete: (() -> Void)?
+    @State private var name: String
+    @State private var confirmDelete = false
+
+    init(src: MenuSource, onRename: @escaping (String) -> Void, onDelete: (() -> Void)? = nil) {
+        self.src = src
+        self.onRename = onRename
+        self.onDelete = onDelete
+        _name = State(initialValue: src.displayName)
+    }
+
+    private var exists: Bool {
+        FileManager.default.fileExists(atPath: src.jsonPath)
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("菜单名：")
+                    .foregroundStyle(.secondary)
+                TextField("菜单名", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { commit() }
+                Button("保存") { commit() }
+                    .disabled(trimmedName.isEmpty || trimmedName == src.displayName)
+                if !exists {
+                    Text("文件不存在")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if let onDelete {
+                    Button {
+                        confirmDelete = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.plain)
+                    .help("删除此菜单（用户新增）")
+                    .alert("删除菜单源？", isPresented: $confirmDelete) {
+                        Button("删除", role: .destructive) { onDelete() }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("将从 Qtool.app 的菜单源中移除「\(src.displayName)」。")
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                Text("菜单来源：")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: src.jsonPath))
+                } label: {
+                    Text(src.jsonPath)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .buttonStyle(.link)
+                .help("打开 JSON 文件")
+                Text("key: \(src.categoryType)")
+                    .font(.caption.monospaced())
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                    .fixedSize()
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color(nsColor: .controlBackgroundColor)
+                .contentShape(Rectangle())
+                .onTapGesture { resignTextFieldFocus() }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func commit() {
+        let trimmed = trimmedName
+        guard !trimmed.isEmpty else { name = src.displayName; return }
+        guard trimmed != src.displayName else { return }
+        onRename(trimmed)
+        name = trimmed
+    }
+}
+
+// MARK: - Add Source
+struct AddSourceSheet: View {
+    let onAdd: (String, String, String) -> Bool
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var filePath = ""
+    @State private var keys: [String] = []
+    @State private var selectedKey = ""
+    @State private var name = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("添加菜单")
+                .font(.headline)
+
+            HStack(spacing: 6) {
+                Text("菜单来源的 json 文件：")
+                    .foregroundStyle(.secondary)
+                Text(filePath.isEmpty ? "（未选择）" : filePath)
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(filePath.isEmpty ? .tertiary : .primary)
+                Spacer()
+                Button("选择文件…") { chooseFile() }
+            }
+
+            HStack(spacing: 6) {
+                Text("菜单来源 json 文件里的哪个 key：")
+                    .foregroundStyle(.secondary)
+                if keys.isEmpty {
+                    Text("（选择文件后自动读取）")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                } else {
+                    Picker("", selection: $selectedKey) {
+                        ForEach(keys, id: \.self) { k in
+                            Text(k).tag(k)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 220)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("菜单名：")
+                    .foregroundStyle(.secondary)
+                TextField("菜单名", text: $name)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            if let error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("添加") { add() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(filePath.isEmpty || selectedKey.isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 520)
+    }
+
+    func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            loadKeys(from: url)
+        }
+    }
+
+    func loadKeys(from url: URL) {
+        error = nil
+        filePath = url.path
+        name = (url.lastPathComponent as NSString).deletingPathExtension
+        keys = detectKeys(at: url)
+        selectedKey = keys.first ?? ""
+        if keys.isEmpty {
+            error = "该 JSON 没有可用的菜单 key（顶层需为分类数组）"
+        }
+    }
+
+    func detectKeys(at url: URL) -> [String] {
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        return obj.keys.filter { obj[$0] is [Any] }.sorted()
+    }
+
+    func add() {
+        guard !filePath.isEmpty, !selectedKey.isEmpty else { return }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)),
+              (try? MenuJSON.decode(from: data, type: selectedKey)) != nil else {
+            error = "该文件无法按 key「\(selectedKey)」解析为菜单"
+            return
+        }
+        let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if onAdd(filePath, selectedKey, finalName) {
+            dismiss()
+        } else {
+            error = "添加失败：已存在相同文件+key，或无法写入 Info.plist（需在 .app 中运行）"
+        }
     }
 }
