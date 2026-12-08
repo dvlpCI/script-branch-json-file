@@ -566,13 +566,49 @@ struct ContentView: View {
         let task = Process()
         task.launchPath = "/bin/zsh"
         task.arguments = ["-l", "-c", command]
-        task.standardError = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        task.standardOutput = outPipe
+        task.standardError = errPipe
         do {
             try task.run()
         } catch {
-            errorMessage = "❌ 执行失败: \(error.localizedDescription)"
+            showCommandError("执行失败: \(error.localizedDescription)", command: command, detail: "")
+            return
         }
+        DispatchQueue.global(qos: .userInitiated).async {
+            task.waitUntilExit()
+            let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let detail = err.isEmpty ? out : err
+            let lower = detail.lowercased()
+            let looksLikeError = task.terminationStatus != 0
+                || lower.contains("no matches found")
+                || lower.contains("command not found")
+                || lower.contains("permission denied")
+                || lower.contains("no such file or directory")
+            guard looksLikeError else { return }
+            DispatchQueue.main.async {
+                self.showCommandError("命令执行失败（退出码: \(task.terminationStatus)）", command: command, detail: detail)
+            }
+        }
+    }
+
+    func showCommandError(_ title: String, command: String, detail: String) {
+        var message = title
+        if !detail.isEmpty {
+            message += "\n\n\(detail)"
+        }
+        if detail.contains("no matches found") || ((command.contains("&") || command.contains("?")) && detail.contains("zsh")) {
+            message += "\n\n建议：URL 或含 & ? 空格 等特殊字符的参数请加引号，例如：\nopen 'https://example.com?a=1&b=2'"
+        }
+        let alert = NSAlert()
+        alert.messageText = "执行失败"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.runModal()
     }
 
     func restartApp() {
